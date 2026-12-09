@@ -1,6 +1,6 @@
 use crate::Result;
 use crate::common::minecraft_running;
-use log::debug;
+use log::{debug, warn};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -91,8 +91,9 @@ pub fn prepare_xaero(profiles: &[PathBuf], shared: &Path, proc: &Path) -> Result
     Ok(prepared)
 }
 
-fn copy_missing_tree(source: &Path, target: &Path) -> Result<usize> {
+fn copy_missing_tree(source: &Path, target: &Path, newest_wins: bool) -> Result<(usize, usize)> {
     let mut copied = 0;
+    let mut overwritten = 0;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let source_path = entry.path();
@@ -114,13 +115,28 @@ fn copy_missing_tree(source: &Path, target: &Path) -> Result<usize> {
             } else {
                 fs::create_dir(&target_path)?;
             }
-            copied += copy_missing_tree(&source_path, &target_path)?;
+            let (c, o) = copy_missing_tree(&source_path, &target_path, newest_wins)?;
+            copied += c;
+            overwritten += o;
         } else if meta.is_file() {
             if entry.file_name() == ".lock" {
                 continue;
             }
             match fs::symlink_metadata(&target_path) {
-                Ok(_) => {}
+                Ok(target_meta) => {
+                    if newest_wins && target_meta.is_file() {
+                        let source_mtime = meta.modified()?;
+                        let target_mtime = target_meta.modified()?;
+                        if source_mtime > target_mtime {
+                            if let Some(parent) = target_path.parent() {
+                                fs::create_dir_all(parent)?;
+                            }
+                            fs::copy(&source_path, &target_path)?;
+                            overwritten += 1;
+                            warn!("Xaero map newest-wins overwrite: {}", target_path.display());
+                        }
+                    }
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     if let Some(parent) = target_path.parent() {
                         fs::create_dir_all(parent)?;
@@ -132,11 +148,16 @@ fn copy_missing_tree(source: &Path, target: &Path) -> Result<usize> {
             }
         }
     }
-    Ok(copied)
+    Ok((copied, overwritten))
 }
 
-pub fn sync_world_map(profiles: &[PathBuf], proc: &Path) -> Result<usize> {
+pub fn sync_world_map(
+    profiles: &[PathBuf],
+    proc: &Path,
+    newest_wins: bool,
+) -> Result<(usize, usize)> {
     let mut copied = 0;
+    let mut overwritten = 0;
     for source_profile in profiles {
         let source = source_profile.join("xaero/world-map");
         if !source.is_dir() {
@@ -155,8 +176,10 @@ pub fn sync_world_map(profiles: &[PathBuf], proc: &Path) -> Result<usize> {
                     "Minecraft started during Xaero map sync; retry after it closes".into(),
                 );
             }
-            copied += copy_missing_tree(&source, &target)?;
+            let (c, o) = copy_missing_tree(&source, &target, newest_wins)?;
+            copied += c;
+            overwritten += o;
         }
     }
-    Ok(copied)
+    Ok((copied, overwritten))
 }

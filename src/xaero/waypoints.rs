@@ -130,7 +130,12 @@ fn waypoint_files(profile: &Path) -> Result<BTreeSet<String>> {
     Ok(result)
 }
 
-pub fn sync_waypoints(profiles: &[PathBuf], shared: &Path, proc: &Path) -> Result<bool> {
+pub fn sync_waypoints(
+    profiles: &[PathBuf],
+    shared: &Path,
+    proc: &Path,
+    newest_wins: bool,
+) -> Result<bool> {
     let state_path = shared.join("xaero-sync-state.json");
     let original_state = match fs::read_to_string(&state_path) {
         Ok(content) => Some(content),
@@ -191,8 +196,26 @@ pub fn sync_waypoints(profiles: &[PathBuf], shared: &Path, proc: &Path) -> Resul
         let merged = match merge_waypoints(&base, &copies) {
             Ok(value) => value,
             Err(error) => {
-                conflicts.push(format!("{relative}: {error}"));
-                continue;
+                if newest_wins {
+                    let chosen = copies
+                        .iter()
+                        .zip(profiles.iter())
+                        .filter_map(|(text, profile)| {
+                            let path = profile.join("xaero/minimap").join(relative);
+                            fs::metadata(&path)
+                                .and_then(|m| m.modified())
+                                .ok()
+                                .map(|t| (t, text.clone()))
+                        })
+                        .max_by_key(|(t, _)| *t)
+                        .map(|(_, t)| t)
+                        .unwrap_or_else(|| base.clone());
+                    warn!("Xaero waypoint conflict (newest-wins): {relative}: {error}");
+                    chosen
+                } else {
+                    conflicts.push(format!("{relative}: {error}"));
+                    continue;
+                }
             }
         };
         if minecraft_running(profiles[0].parent().unwrap(), proc)? {

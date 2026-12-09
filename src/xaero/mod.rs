@@ -1,7 +1,9 @@
 mod waypoints;
 mod world_map;
 
-pub use waypoints::{merge_waypoints, sync_waypoints};
+#[cfg(test)]
+pub use waypoints::merge_waypoints;
+pub use waypoints::sync_waypoints;
 pub use world_map::{prepare_xaero, sync_world_map};
 
 #[cfg(test)]
@@ -63,7 +65,8 @@ mod tests {
         assert!(sync_waypoints(
             &profiles,
             &shared,
-            &dir.path().join("empty-proc")
+            &dir.path().join("empty-proc"),
+            false
         )?);
         assert!(
             fs::read_to_string(profiles[0].join("xaero/minimap").join(relative))?
@@ -73,6 +76,44 @@ mod tests {
             fs::read_to_string(profiles[1].join("xaero/minimap").join(relative))?
                 .contains(&waypoint("first", 3))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn newest_wins_resolves_waypoint_conflict() -> crate::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let shared = dir.path().join("minecraft-shared");
+        fs::create_dir(&shared)?;
+        let profiles = [
+            dir.path().join("profiles/v2"),
+            dir.path().join("profiles/v3"),
+        ];
+        let relative = "server/dim%0/waypoints.txt";
+        let original = format!("{HEADER}{}", waypoint("first", 1));
+        let state = serde_json::json!({"version": 1, "files": {(relative): original}, "seen": {"v2": [relative], "v3": [relative]}});
+        fs::write(
+            shared.join("xaero-sync-state.json"),
+            serde_json::to_string_pretty(&state)?,
+        )?;
+        for (profile, x) in profiles.iter().zip([2, 3]) {
+            let file = profile.join("xaero/minimap").join(relative);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(&file, format!("{HEADER}{}", waypoint("first", x)))?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(
+            profiles[1].join("xaero/minimap").join(relative),
+            format!("{HEADER}{}", waypoint("first", 3)),
+        )?;
+        fs::create_dir(dir.path().join("empty-proc"))?;
+        assert!(!sync_waypoints(
+            &profiles,
+            &shared,
+            &dir.path().join("empty-proc"),
+            true
+        )?);
+        let merged = fs::read_to_string(profiles[0].join("xaero/minimap").join(relative))?;
+        assert!(merged.contains(&waypoint("first", 3)));
         Ok(())
     }
 
@@ -92,8 +133,9 @@ mod tests {
         fs::write(b.join("xaero/world-map/world/null/cache_1/1_0.xwmc"), "b")?;
         fs::write(a.join("xaero/world-map/world/null/cache_1/2_0.xwmc"), "old")?;
         fs::write(b.join("xaero/world-map/world/null/cache_1/2_0.xwmc"), "new")?;
-        let copied = sync_world_map(&[a.clone(), b.clone()], &proc)?;
+        let (copied, overwritten) = sync_world_map(&[a.clone(), b.clone()], &proc, false)?;
         assert_eq!(copied, 2);
+        assert_eq!(overwritten, 0);
         assert_eq!(
             fs::read_to_string(a.join("xaero/world-map/world/null/cache_1/1_0.xwmc"))?,
             "b"
@@ -111,6 +153,27 @@ mod tests {
             "new"
         );
         assert!(!b.join("xaero/world-map/world/null/.lock").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn newest_wins_overwrites_newer_map_region() -> crate::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let proc = dir.path().join("proc");
+        fs::create_dir_all(&proc)?;
+        let a = dir.path().join("ModrinthApp/profiles/a");
+        let b = dir.path().join("ModrinthApp/profiles/b");
+        fs::create_dir_all(a.join("xaero/world-map/world/null/cache_1"))?;
+        fs::create_dir_all(b.join("xaero/world-map/world/null/cache_1"))?;
+        fs::write(a.join("xaero/world-map/world/null/cache_1/2_0.xwmc"), "old")?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(b.join("xaero/world-map/world/null/cache_1/2_0.xwmc"), "new")?;
+        let (_copied, overwritten) = sync_world_map(&[a.clone(), b.clone()], &proc, true)?;
+        assert!(overwritten >= 1);
+        assert_eq!(
+            fs::read_to_string(a.join("xaero/world-map/world/null/cache_1/2_0.xwmc"))?,
+            "new"
+        );
         Ok(())
     }
 

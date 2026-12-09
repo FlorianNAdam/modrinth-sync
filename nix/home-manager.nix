@@ -32,6 +32,19 @@ in
       default = "warn";
       description = "RUST_LOG level for the user service.";
     };
+
+    xaero = {
+      waypoints.newestWins = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Resolve conflicting Xaero waypoint edits by keeping the newest waypoint file and warning.";
+      };
+      worldMap.newestWins = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Resolve conflicting Xaero world-map region files by keeping the newest file and warning.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -42,7 +55,11 @@ in
       Service = {
         Type = "oneshot";
         Environment = [ "RUST_LOG=${cfg.logLevel}" ];
-        ExecStart = lib.getExe' cfg.package "modrinth-sync";
+        ExecStart = lib.escapeShellArgs (
+          [ (lib.getExe' cfg.package "modrinth-sync") ]
+          ++ lib.optional cfg.xaero.waypoints.newestWins "--xaero-waypoints-newest-wins"
+          ++ lib.optional cfg.xaero.worldMap.newestWins "--xaero-world-map-newest-wins"
+        );
       };
       Install.WantedBy = [ "default.target" ];
     };
