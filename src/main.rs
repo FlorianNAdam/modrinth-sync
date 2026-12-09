@@ -47,6 +47,12 @@ fn run_with(data_home: &Path, proc: &Path) -> Result<()> {
     for name in xaero::prepare_xaero(&profiles, &shared, proc)? {
         info!("Prepared private Xaero data: {name}");
     }
+    let copied = xaero::sync_world_map(&profiles, proc)?;
+    if copied > 0 {
+        info!("Xaero world map: {copied} new region files copied");
+    } else {
+        debug!("Xaero world map: no new region files");
+    }
     if xaero::sync_waypoints(&profiles, &shared, proc)? {
         return Err("Xaero waypoint conflicts need manual resolution".into());
     }
