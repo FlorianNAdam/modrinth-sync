@@ -1,0 +1,6 @@
+/target/
+result
+.envrc
+.direnv
+.devenv
+target/
