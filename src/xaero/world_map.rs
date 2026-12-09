@@ -3,6 +3,7 @@ use crate::common::minecraft_running;
 use log::{debug, warn};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 fn copy_dir(source: &Path, target: &Path) -> Result<()> {
     fs::create_dir(target)?;
@@ -91,6 +92,22 @@ pub fn prepare_xaero(profiles: &[PathBuf], shared: &Path, proc: &Path) -> Result
     Ok(prepared)
 }
 
+fn set_mtime(path: &Path, mtime: SystemTime) {
+    let times = fs::FileTimes::new().set_modified(mtime);
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_times(times);
+    }
+}
+
+fn copy_file(source: &Path, target: &Path, source_mtime: SystemTime) -> Result<()> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(source, target)?;
+    set_mtime(target, source_mtime);
+    Ok(())
+}
+
 fn copy_missing_tree(source: &Path, target: &Path, newest_wins: bool) -> Result<(usize, usize)> {
     let mut copied = 0;
     let mut overwritten = 0;
@@ -128,20 +145,14 @@ fn copy_missing_tree(source: &Path, target: &Path, newest_wins: bool) -> Result<
                         let source_mtime = meta.modified()?;
                         let target_mtime = target_meta.modified()?;
                         if source_mtime > target_mtime {
-                            if let Some(parent) = target_path.parent() {
-                                fs::create_dir_all(parent)?;
-                            }
-                            fs::copy(&source_path, &target_path)?;
+                            copy_file(&source_path, &target_path, source_mtime)?;
                             overwritten += 1;
                             warn!("Xaero map newest-wins overwrite: {}", target_path.display());
                         }
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    if let Some(parent) = target_path.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    fs::copy(&source_path, &target_path)?;
+                    copy_file(&source_path, &target_path, meta.modified()?)?;
                     copied += 1;
                 }
                 Err(error) => return Err(error.into()),
