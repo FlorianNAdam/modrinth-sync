@@ -12,6 +12,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Default)]
 struct Options {
+    no_shared_folders: bool,
     xaero_waypoints_newest_wins: bool,
     xaero_world_map_newest_wins: bool,
 }
@@ -44,8 +45,10 @@ fn run_with(data_home: &Path, options: &Options, proc: &Path) -> Result<()> {
         .create(true)
         .open(shared.join(".modrinth-sync.lock"))?;
     lock.lock()?;
-    let linked = sharing::link_shared_folders(&profiles, &shared)?;
-    info!("Shared folders: {linked} links created or updated");
+    if !options.no_shared_folders {
+        let linked = sharing::link_shared_folders(&profiles, &shared)?;
+        info!("Shared folders: {linked} links created or updated");
+    }
     if common::minecraft_running(&profiles_dir, proc)? {
         info!("Xaero: skipped; a Modrinth Minecraft instance is running");
         return Ok(());
@@ -86,6 +89,7 @@ fn run() -> Result<()> {
                 ))
             }
             Some("--xaero-waypoints-newest-wins") => options.xaero_waypoints_newest_wins = true,
+            Some("--no-shared-folders") => options.no_shared_folders = true,
             Some("--xaero-world-map-newest-wins") => options.xaero_world_map_newest_wins = true,
             Some("--xaero-newest-wins") => {
                 options.xaero_waypoints_newest_wins = true;
@@ -93,7 +97,7 @@ fn run() -> Result<()> {
             }
             Some("-h" | "--help") => {
                 println!(
-                    "Usage: modrinth-sync [--data-home PATH] [--xaero-waypoints-newest-wins] [--xaero-world-map-newest-wins] [--xaero-newest-wins]\n\
+                    "Usage: modrinth-sync [--data-home PATH] [--no-shared-folders] [--xaero-waypoints-newest-wins] [--xaero-world-map-newest-wins] [--xaero-newest-wins]\n\
                          Use RUST_LOG=debug for per-file messages (default: info)."
                 );
                 return Ok(());
@@ -123,6 +127,41 @@ fn main() {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn disabling_shared_folders_preserves_links_and_still_synchronizes_xaero() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = dir.path().join("ModrinthApp/profiles/v2");
+        fs::create_dir_all(&profile)?;
+        let custom = dir.path().join("nixrinth/shared/vanilla/saves");
+        fs::create_dir_all(&custom)?;
+        fs::write(custom.join("world"), "keep")?;
+        symlink(&custom, profile.join("saves"))?;
+        fs::create_dir(profile.join("schematics"))?;
+        let proc = dir.path().join("empty-proc");
+        fs::create_dir(&proc)?;
+        let options = Options {
+            no_shared_folders: true,
+            ..Options::default()
+        };
+        for _ in 0..2 {
+            run_with(dir.path(), &options, &proc)?;
+            assert_eq!(fs::read_link(profile.join("saves"))?, custom);
+            assert_eq!(fs::read_to_string(custom.join("world"))?, "keep");
+            assert!(fs::symlink_metadata(profile.join("schematics"))?.is_dir());
+            assert!(fs::symlink_metadata(profile.join("screenshots")).is_err());
+            for folder in sharing::SHARED_FOLDERS {
+                assert!(!dir.path().join("minecraft-shared").join(folder).exists());
+            }
+            assert!(profile.join("xaero").is_dir());
+            assert!(
+                dir.path()
+                    .join("minecraft-shared/xaero-sync-state.json")
+                    .is_file()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn links_folders_but_skips_xaero_while_minecraft_runs() -> Result<()> {

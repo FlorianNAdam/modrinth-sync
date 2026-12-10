@@ -33,6 +33,12 @@ in
       description = "RUST_LOG level for the user service.";
     };
 
+    sharedFolders.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Create and update shared saves, schematics and screenshots symlinks. Disable when another tool such as nixrinth manages these directories. Existing links and data are left untouched when disabled; Xaero synchronization remains enabled.";
+    };
+
     xaero = {
       waypoints.newestWins = lib.mkOption {
         type = lib.types.bool;
@@ -57,6 +63,7 @@ in
         Environment = [ "RUST_LOG=${cfg.logLevel}" ];
         ExecStart = lib.escapeShellArgs (
           [ (lib.getExe' cfg.package "modrinth-sync") ]
+          ++ lib.optional (!cfg.sharedFolders.enable) "--no-shared-folders"
           ++ lib.optional cfg.xaero.waypoints.newestWins "--xaero-waypoints-newest-wins"
           ++ lib.optional cfg.xaero.worldMap.newestWins "--xaero-world-map-newest-wins"
         );
