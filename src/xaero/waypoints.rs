@@ -1,10 +1,11 @@
 use crate::Result;
-use crate::common::{minecraft_running, write_atomic};
+use crate::common::{checked_path, minecraft_running, write_atomic};
+use crate::config::Instances;
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const STATE_VERSION: u32 = 1;
 
@@ -13,6 +14,7 @@ struct SyncState {
     version: u32,
     files: BTreeMap<String, String>,
     seen: BTreeMap<String, Vec<String>>,
+    instances: Instances,
 }
 
 type Key = (String, String, String, Vec<String>);
@@ -131,12 +133,12 @@ fn waypoint_files(profile: &Path) -> Result<BTreeSet<String>> {
 }
 
 pub fn sync_waypoints(
-    profiles: &[PathBuf],
+    profiles: &Instances,
     shared: &Path,
     proc: &Path,
     newest_wins: bool,
 ) -> Result<bool> {
-    let state_path = shared.join("xaero-sync-state.json");
+    let state_path = checked_path(shared, "xaero-sync-state.json")?;
     let original_state = match fs::read_to_string(&state_path) {
         Ok(content) => Some(content),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -153,13 +155,24 @@ pub fn sync_waypoints(
     if state.version != STATE_VERSION {
         return Err("unrecognized Xaero sync state version".into());
     }
+    // A stable ID can move when nixrinth replaces an instance. A newly resolved
+    // directory must receive the base, not delete data it has never seen.
+    for (id, path) in profiles {
+        if state
+            .instances
+            .get(id)
+            .is_some_and(|previous| previous != path)
+        {
+            state.seen.remove(id);
+        }
+        state.instances.insert(id.clone(), path.clone());
+    }
     let mut names = BTreeMap::new();
     let mut paths: BTreeSet<String> = state.files.keys().cloned().collect();
-    for profile in profiles {
-        let name = profile.file_name().unwrap().to_string_lossy().into_owned();
+    for (name, profile) in profiles {
         let files = waypoint_files(profile)?;
         paths.extend(files.iter().cloned());
-        names.insert(name, files);
+        names.insert(name.clone(), files);
     }
     let mut conflicts = Vec::new();
     let mut updated = 0;
@@ -173,10 +186,16 @@ pub fn sync_waypoints(
         let base = state.files.get(relative).cloned().unwrap_or_default();
         let mut copies = Vec::new();
         let mut destinations = Vec::new();
-        for profile in profiles {
-            let name = profile.file_name().unwrap().to_string_lossy().into_owned();
-            let path = profile.join("xaero/minimap").join(relative);
-            let present = names[&name].contains(relative);
+        for (name, profile) in profiles {
+            let path = checked_path(profile, &format!("xaero/minimap/{relative}"))?;
+            let present = names[name].contains(relative);
+            if !present && path.exists() {
+                return Err(format!(
+                    "unrecognized waypoint file; leaving it untouched: {}",
+                    path.display()
+                )
+                .into());
+            }
             let mut text = if present {
                 fs::read_to_string(&path)?
             } else {
@@ -185,7 +204,7 @@ pub fn sync_waypoints(
             if !present
                 && !state
                     .seen
-                    .get(&name)
+                    .get(name)
                     .is_some_and(|seen| seen.contains(relative))
             {
                 text = base.clone();
@@ -199,7 +218,7 @@ pub fn sync_waypoints(
                 if newest_wins {
                     let chosen = copies
                         .iter()
-                        .zip(profiles.iter())
+                        .zip(profiles.values())
                         .filter_map(|(text, profile)| {
                             let path = profile.join("xaero/minimap").join(relative);
                             fs::metadata(&path)
@@ -218,28 +237,24 @@ pub fn sync_waypoints(
                 }
             }
         };
-        if minecraft_running(profiles[0].parent().unwrap(), proc)? {
+        if minecraft_running(profiles, proc)? {
             return Err("Minecraft started during synchronization; retry after it closes".into());
         }
         let mut file_updated = false;
-        for ((profile, path), current) in profiles.iter().zip(&destinations).zip(&copies) {
+        for ((id, path), current) in profiles.keys().zip(&destinations).zip(&copies) {
             if current != &merged || !path.exists() {
                 write_atomic(path, &merged)?;
                 updated += 1;
                 file_updated = true;
-                debug!(
-                    "Updated {}: {relative}",
-                    profile.file_name().unwrap().to_string_lossy()
-                );
+                debug!("Updated {}: {relative}", id);
             }
         }
         if !file_updated {
             debug!("Unchanged: {relative}");
         }
         state.files.insert(relative.clone(), merged);
-        for profile in profiles {
-            let name = profile.file_name().unwrap().to_string_lossy().into_owned();
-            let seen = state.seen.entry(name).or_default();
+        for name in profiles.keys() {
+            let seen = state.seen.entry(name.clone()).or_default();
             if !seen.contains(relative) {
                 seen.push(relative.clone());
                 seen.sort();

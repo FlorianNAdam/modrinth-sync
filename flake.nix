@@ -24,22 +24,34 @@
 
         naersk-lib = pkgs.callPackage naersk { };
 
-        modrinth-sync = naersk-lib.buildPackage {
-          pname = "modrinth-sync";
-          src = ./.;
+        xaero-sync = naersk-lib.buildPackage {
+          pname = "xaero-sync";
+          src = pkgs.lib.cleanSourceWith {
+            src = ./.;
+            filter =
+              path: type:
+              !(
+                type == "directory"
+                && builtins.elem (baseNameOf path) [
+                  ".git"
+                  ".direnv"
+                  "target"
+                ]
+              );
+          };
         };
       in
 
       {
         packages = {
-          inherit modrinth-sync;
-          default = modrinth-sync;
+          inherit xaero-sync;
+          default = xaero-sync;
         };
 
         apps.default = {
           type = "app";
-          program = "${modrinth-sync}/bin/modrinth-sync";
-          meta.description = "Share Modrinth folders and synchronize Xaero waypoints";
+          program = "${xaero-sync}/bin/xaero-sync";
+          meta.description = "Synchronize Xaero waypoints and world maps between Minecraft instances";
         };
 
         devShells.default = pkgs.mkShell {
@@ -57,7 +69,7 @@
         { lib, pkgs, ... }:
         {
           imports = [ ./nix/home-manager.nix ];
-          services.modrinth-sync.package =
+          services.xaero-sync.package =
             lib.mkDefault
               self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         };
